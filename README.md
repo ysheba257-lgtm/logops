@@ -68,7 +68,8 @@ cron: check.sh(5 分钟) / traffic.sh(每小时) / analyze.sh(每小时) / db-ba
 | 命令 | 说明 |
 |---|---|
 | `./init.sh` | 第二次执行输出"已存在，跳过"，不修改 `.env` |
-| `./analyze.sh --log data/logs/access.log --top 10 --out out` | `--log` 必填；`--top` 默认 10；`--out` 默认 `out/`；支持 `.gz` |
+| `./analyze.sh --log data/logs/access.log --top 10 --out out [--by minute]` | `--log` 必填；`--top` 默认 10；`--out` 默认 `out/`；`--by` 趋势粒度 hour（默认）/ minute；支持 `.gz` |
+| `make demo [N=3000]` | 现场演示一条命令：当场产生 N 条请求 → 按分钟分析 → 打印关键指标（约 20 秒） |
 | `./check.sh [--disk 80] [--mem 90] [-q]` | 阈值默认取 `.env`；异常写 `data/logs/alert.log` 并 exit 1 |
 | `./deploy.sh [--build] [--timeout 300]` | 镜像已存在则跳过构建，`--build` 强制重建 |
 | `tools/traffic.sh -n 500 --404 15 --5xx 8 -c 10` | 产生 500 个真实请求，约 15% 为 404、8% 为 5xx |
@@ -89,7 +90,7 @@ cron: check.sh(5 分钟) / traffic.sh(每小时) / analyze.sh(每小时) / db-ba
 ## 准备 10 万行日志（第 1 周要求）
 
 ```bash
-tools/traffic.sh -n 100000 -c 20     # 约几分钟
+tools/traffic.sh -n 100000 -c 20     # 2 核 2G 实测约 10 分钟（上限约 200–250 请求/秒），务必提前跑
 tools/cron.sh install                # 之后每小时自动追加 500 条，积累"按小时趋势"
 wc -l data/logs/access.log
 ```
@@ -130,9 +131,9 @@ wc -l data/logs/access.log
 git log --oneline | head -20 ; tree -L 2 -I 'wheels' ; head -12 README.md
 # 2. init 两次
 ./init.sh ; ./init.sh
-# 3. 当场产生流量并分析
-tools/traffic.sh -n 500 --404 15 --5xx 8
-./analyze.sh --log data/logs/access.log --top 10 --out out
+# 3. 当场产生流量并分析（10 万行已提前准备好；现场只追加 3000 条，约 20 秒）
+make demo                      # = traffic.sh -n 3000 -c 50 --404 15 --5xx 8 + analyze.sh --by minute
+#    按分钟趋势里最后一两分钟的请求数会明显升高，就是刚才当场产生的流量
 less out/report.md ; column -s, -t < out/summary.csv | head -30
 #    老师随机指一个指标 → 复制 report.md 末尾的手工核对命令执行
 # 4. 部署

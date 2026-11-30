@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # analyze.sh — M2 nginx 访问日志分析
-# 输出 6 类指标：总请求数、独立 IP 数、TOP N URL、状态码分布、5xx 明细、按小时请求趋势
+# 输出 6 类指标：总请求数、独立 IP 数、TOP N URL、状态码分布、5xx 明细、按小时（或 --by minute 按分钟）请求趋势
 # 生成 <out>/report.md 与 <out>/summary.csv，并在 <out>/history/ 留存带时间戳的副本。
 # 只依赖 bash + coreutils + awk（兼容 Ubuntu 默认的 mawk）。
 set -euo pipefail
@@ -15,12 +15,15 @@ err() { printf '[%s] ERROR: %s\n' "$(date '+%F %T')" "$*" >&2; }
 
 usage() {
   cat <<EOF
-用法: ./$PROG --log <FILE> [--top N] [--out DIR]
+用法: ./$PROG --log <FILE> [--top N] [--out DIR] [--by hour|minute]
 
 参数:
   --log FILE   nginx combined 格式访问日志（必填）；支持 .gz 压缩日志
   --top N      TOP URL 条数，正整数，默认 10
   --out DIR    报告输出目录，默认 $ROOT/out
+  --by UNIT    请求趋势的时间粒度：hour（默认）或 minute
+               现场演示几分钟内产生的流量用 minute 才能看出变化；
+               时间全部取自 nginx 真实写入的日志时间戳
   -h, --help   显示本帮助
 
 输出:
@@ -31,6 +34,7 @@ usage() {
 退出码: 0 成功；1 运行错误（文件不存在等）；2 参数错误
 示例:
   ./$PROG --log data/logs/access.log --top 10 --out out
+  ./$PROG --log data/logs/access.log --by minute      # 按分钟看趋势
 EOF
 }
 bad_usage() { err "$*"; usage >&2; exit 2; }
@@ -40,6 +44,7 @@ bad_usage() { err "$*"; usage >&2; exit 2; }
 LOG_FILE=""
 TOP=10
 OUT_DIR="$ROOT/out"
+BY=hour
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --log)    [[ $# -ge 2 && -n $2 ]] || bad_usage '--log 需要一个文件路径'; LOG_FILE=$2; shift 2 ;;
@@ -48,6 +53,8 @@ while [[ $# -gt 0 ]]; do
     --top=*)  TOP=${1#*=}; shift ;;
     --out)    [[ $# -ge 2 && -n $2 ]] || bad_usage '--out 需要一个目录'; OUT_DIR=$2; shift 2 ;;
     --out=*)  OUT_DIR=${1#*=}; shift ;;
+    --by)     [[ $# -ge 2 && -n $2 ]] || bad_usage '--by 需要 hour 或 minute'; BY=$2; shift 2 ;;
+    --by=*)   BY=${1#*=}; shift ;;
     -h|--help) usage; exit 0 ;;
     *) bad_usage "未知参数: $1" ;;
   esac
@@ -56,6 +63,11 @@ done
 [[ -n $LOG_FILE ]] || bad_usage '缺少必填参数 --log'
 [[ $TOP =~ ^[1-9][0-9]*$ ]] || bad_usage "--top 必须是正整数: $TOP"
 [[ -n $OUT_DIR ]] || bad_usage '--out 不能为空'
+case "$BY" in
+  hour)   UNIT_CN=小时; RAW_LEN=15 ;;   # 原始日志里时间前缀的长度：30/Nov/2026:10:
+  minute) UNIT_CN=分钟; RAW_LEN=18 ;;   # 30/Nov/2026:10:05:
+  *) bad_usage "--by 只能是 hour 或 minute: $BY" ;;
+esac
 [[ -f $LOG_FILE ]] || { err "日志文件不存在: $LOG_FILE"; exit 1; }
 [[ -r $LOG_FILE ]] || { err "日志文件不可读: $LOG_FILE"; exit 1; }
 
@@ -103,14 +115,14 @@ awk '$9 ~ /^5/ {print $9 "\t" $7}' "$SNAP" | sort | uniq -c | sort -k1,1nr -k2,2
 awk '$9 ~ /^5/ {print substr($4,2) "\t" $1 "\t" substr($6,2) "\t" $7 "\t" $9}' "$SNAP" \
   | tail -n 20 > "$WORK/5xx_recent.tsv"
 
-# $4 形如 [30/Nov/2026:10:05:01 → 2026-11-30 10:00
-awk 'BEGIN {
+# $4 形如 [30/Nov/2026:10:05:01 → 按小时 2026-11-30 10:00，按分钟 2026-11-30 10:05
+awk -v by="$BY" 'BEGIN {
        split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", m, " ")
        for (i = 1; i <= 12; i++) mon[m[i]] = sprintf("%02d", i)
      }
      {
        split(substr($4, 2), a, /[\/:]/)
-       h = a[3] "-" mon[a[2]] "-" a[1] " " a[4] ":00"
+       h = a[3] "-" mon[a[2]] "-" a[1] " " a[4] ":" (by == "minute" ? a[5] : "00")
        c[h]++
        if ($9 ~ /^5/) e[h]++
      }
@@ -120,8 +132,8 @@ first_time=$(awk 'NR==1 {print substr($4,2) " " substr($5,1,length($5)-1)}' "$SN
 last_time=$(awk 'END {if (NR) print substr($4,2) " " substr($5,1,length($5)-1)}' "$SNAP")
 first_time=${first_time:--}
 last_time=${last_time:--}
-# 供报告里"手工核对"使用：最后一个小时在原始日志中的写法，如 30/Nov/2026:10:
-last_hour_raw=$(awk 'END {if (NR) print substr($4,2,15)}' "$SNAP")
+# 供报告里"手工核对"使用：最后一个小时/分钟在原始日志中的写法，如 30/Nov/2026:10: 或 30/Nov/2026:10:05:
+last_hour_raw=$(awk -v n="$RAW_LEN" 'END {if (NR) print substr($4,2,n)}' "$SNAP")
 
 generated_at=$(date '+%F %T %z')
 log_abs=$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")
@@ -202,9 +214,9 @@ if [[ $log_abs == *.gz ]]; then reader="zcat $log_abs"; src="-"; else reader="ca
     done < "$WORK/5xx_recent.tsv"
     echo
   fi
-  echo "## 6. 按小时请求趋势"
+  echo "## 6. 按${UNIT_CN}请求趋势"
   echo
-  echo "| 小时 | 请求数 | 其中 5xx | 趋势 |"
+  echo "| ${UNIT_CN} | 请求数 | 其中 5xx | 趋势 |"
   echo "|---|---:|---:|---|"
   max=$(awk -F'\t' '$2 > m {m = $2} END {print m + 0}' "$WORK/hourly.tsv")
   while IFS=$'\t' read -r hour cnt e; do
@@ -227,7 +239,7 @@ if [[ $log_abs == *.gz ]]; then reader="zcat $log_abs"; src="-"; else reader="ca
   echo "awk '{print \$9}' \"\$LOG\" | sort | uniq -c                           # 4. 状态码分布"
   echo "awk '\$9 ~ /^5/' \"\$LOG\" | wc -l                                     # 5. 5xx 条数"
   if [[ -n $last_hour_raw ]]; then
-    echo "grep -c '$last_hour_raw' \"\$LOG\"                            # 6. 最后一个小时的请求数"
+    echo "grep -c '$last_hour_raw' \"\$LOG\"                            # 6. 最后一个${UNIT_CN}的请求数"
   fi
   echo '```'
 } > "$REPORT_TMP"
@@ -256,8 +268,9 @@ if [[ $log_abs == *.gz ]]; then reader="zcat $log_abs"; src="-"; else reader="ca
               {print "status," q($1) "," $2}' "$WORK/status.tsv"
   awk -F'\t' 'function q(s) { gsub(/"/, "\"\"", s); return "\"" s "\"" }
               {print "5xx_url," q($1 " " $2) "," $3}' "$WORK/5xx_url.tsv"
-  awk -F'\t' 'function q(s) { gsub(/"/, "\"\"", s); return "\"" s "\"" }
-              {print "hourly," q($1) "," $2; print "hourly_5xx," q($1) "," $3}' "$WORK/hourly.tsv"
+  # 按小时时 section 为 hourly / hourly_5xx，按分钟时为 minutely / minutely_5xx
+  awk -F'\t' -v s="${BY}ly" 'function q(x) { gsub(/"/, "\"\"", x); return "\"" x "\"" }
+              {print s "," q($1) "," $2; print s "_5xx," q($1) "," $3}' "$WORK/hourly.tsv"
 } > "$CSV_TMP"
 
 # 先写临时文件再 mv：nginx 托管的看板永远不会读到写了一半的报告
@@ -267,6 +280,6 @@ stamp=$(date '+%Y%m%d-%H%M%S')
 cp "$OUT_DIR/report.md" "$OUT_DIR/history/report-$stamp.md"
 cp "$OUT_DIR/summary.csv" "$OUT_DIR/history/summary-$stamp.csv"
 
-log "总请求 $total | 独立IP $unique_ips | 5xx $err5xx | 小时数 $(wc -l < "$WORK/hourly.tsv" | tr -d ' ')"
+log "总请求 $total | 独立IP $unique_ips | 5xx $err5xx | ${UNIT_CN}数 $(wc -l < "$WORK/hourly.tsv" | tr -d ' ')"
 log "已生成: $OUT_DIR/report.md"
 log "已生成: $OUT_DIR/summary.csv"

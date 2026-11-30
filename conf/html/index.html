@@ -54,7 +54,7 @@
   </div>
   <div class="card"><h2>TOP URL</h2><table id="t-top"></table></div>
   <div class="card"><h2>状态码分布</h2><table id="t-status"></table></div>
-  <div class="card wide"><h2>按小时请求趋势（红色为 5xx）</h2><table id="t-hourly"></table></div>
+  <div class="card wide"><h2 id="h-trend">按小时请求趋势（红色为 5xx）</h2><table id="t-hourly"></table></div>
   <div class="card"><h2>5xx 明细（按状态码 + URL）</h2><table id="t-5xx"></table></div>
   <div class="card links"><h2>链接</h2>
     <a href="/report/report.md">report.md</a>
@@ -118,8 +118,11 @@ async function load() {
     $("k-rate").className = "v " + (rate >= 5 ? "bad" : rate >= 1 ? "warn" : "ok");
     barRows($("t-top"), g("top_url"), ["URL", "次数"], {mono: true});
     barRows($("t-status"), g("status"), ["状态码", "次数"]);
-    const e5 = Object.fromEntries(g("hourly_5xx").map(x => [x.k, x.v]));
-    barRows($("t-hourly"), g("hourly"), ["小时", "请求 / 5xx"], {err: e5});
+    // analyze.sh --by minute 时 CSV 里是 minutely / minutely_5xx
+    const byMin = g("minutely").length > 0, sec = byMin ? "minutely" : "hourly", unit = byMin ? "分钟" : "小时";
+    $("h-trend").textContent = `按${unit}请求趋势（红色为 5xx）`;
+    const e5 = Object.fromEntries(g(sec + "_5xx").map(x => [x.k, x.v]));
+    barRows($("t-hourly"), g(sec), [unit, "请求 / 5xx"], {err: e5});
     barRows($("t-5xx"), g("5xx_url"), ["状态码 URL", "次数"], {mono: true});
   } catch (e) {
     $("err").style.display = "block";
