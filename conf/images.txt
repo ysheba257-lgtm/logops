@@ -1,0 +1,5 @@
+# 部署依赖的官方镜像（tools/offline.sh 据此 save / load）
+# 修改版本时须同步修改 compose.yml 与 Dockerfile
+nginx:1.25-alpine
+mysql:8.0
+python:3.12-slim-bookworm

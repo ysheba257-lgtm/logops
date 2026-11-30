@@ -1,0 +1,15 @@
+# 含真实密码，绝不入库
+.env
+
+# 运行时产物
+out/*
+!out/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+data/backup/
+
+# 离线镜像包（体积大，用 tools/offline.sh save 生成后拷到 U 盘）
+images/
+
+__pycache__/
+*.pyc

@@ -1,0 +1,6 @@
+# 强制 LF：Windows 上 clone 时若变成 CRLF，bash 会报 $'\r': command not found
+* text=auto eol=lf
+*.sh text eol=lf
+*.whl binary
+*.tar binary
+*.gz binary
