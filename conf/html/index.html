@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>logops 看板</title>
+<!-- 选做 4：简易看板。纯静态，无任何 CDN 依赖，数据来自 /report/summary.csv -->
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1f2328; --muted:#656d76; --line:#d0d7de;
+          --ok:#1a7f37; --warn:#bf8700; --bad:#cf222e; --bar:#0969da; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1117; --card:#161b22; --fg:#e6edf3; --muted:#8d96a0; --line:#30363d;
+            --ok:#3fb950; --warn:#d29922; --bad:#f85149; --bar:#2f81f7; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  header { padding:20px 24px 8px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; }
+  h1 { margin:0; font-size:22px; }
+  .meta { color:var(--muted); font-size:13px; }
+  main { padding:8px 24px 32px; display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; min-width:0; }
+  .card h2 { margin:0 0 12px; font-size:15px; }
+  .kpis { grid-column:1/-1; display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+  .kpi .v { font-size:28px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .kpi .l { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  td, th { padding:4px 6px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  td.n, th.n { text-align:right; white-space:nowrap; }
+  td.url { word-break:break-all; font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+  .bar { height:10px; background:var(--bar); border-radius:2px; min-width:1px; }
+  .bar.e { background:var(--bad); }
+  .wide { grid-column:1/-1; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  a { color:var(--bar); }
+  .links a { margin-right:14px; }
+  #err { grid-column:1/-1; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>logops 访问日志看板</h1>
+  <span class="meta" id="meta">加载中…</span>
+  <span class="meta">API: <b id="api">检测中…</b></span>
+</header>
+<main>
+  <div class="card" id="err"></div>
+  <div class="kpis">
+    <div class="card kpi"><div class="v" id="k-total">-</div><div class="l">总请求数</div></div>
+    <div class="card kpi"><div class="v" id="k-ips">-</div><div class="l">独立 IP 数</div></div>
+    <div class="card kpi"><div class="v" id="k-4xx">-</div><div class="l">4xx 请求</div></div>
+    <div class="card kpi"><div class="v bad" id="k-5xx">-</div><div class="l">5xx 请求</div></div>
+    <div class="card kpi"><div class="v" id="k-rate">-</div><div class="l">5xx 错误率</div></div>
+  </div>
+  <div class="card"><h2>TOP URL</h2><table id="t-top"></table></div>
+  <div class="card"><h2>状态码分布</h2><table id="t-status"></table></div>
+  <div class="card wide"><h2>按小时请求趋势（红色为 5xx）</h2><table id="t-hourly"></table></div>
+  <div class="card"><h2>5xx 明细（按状态码 + URL）</h2><table id="t-5xx"></table></div>
+  <div class="card links"><h2>链接</h2>
+    <a href="/report/report.md">report.md</a>
+    <a href="/report/summary.csv">summary.csv</a>
+    <a href="/report/history/">历史报告</a>
+    <a href="/api/health">/api/health</a>
+    <a href="/api/hello">/api/hello</a>
+    <a href="/api/stats">/api/stats</a>
+  </div>
+</main>
+<script>
+// 解析三列 CSV（支持双引号转义）
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { f += '"'; i++; }
+      else if (c === '"') q = false;
+      else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n") { row.push(f); rows.push(row); row = []; f = ""; }
+    else if (c !== "\r") f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = n => Number(n).toLocaleString("zh-CN");
+
+function barRows(el, items, head, opts = {}) {
+  const max = Math.max(1, ...items.map(x => x.v));
+  el.innerHTML = `<tr><th>${head[0]}</th><th class="n">${head[1]}</th><th style="width:45%"></th></tr>` +
+    items.map(x => {
+      const err = opts.err ? (opts.err[x.k] || 0) : 0;
+      const w = (x.v / max * 100).toFixed(1), we = (err / max * 100).toFixed(1);
+      return `<tr><td class="${opts.mono ? "url" : ""}">${esc(x.k)}</td><td class="n">${fmt(x.v)}${opts.err ? ` / <span class="bad">${fmt(err)}</span>` : ""}</td>
+        <td><div class="bar" style="width:${w}%"></div>${opts.err && err ? `<div class="bar e" style="width:${we}%;margin-top:2px"></div>` : ""}</td></tr>`;
+    }).join("");
+  if (!items.length) el.innerHTML += `<tr><td colspan="3" class="meta">暂无数据</td></tr>`;
+}
+
+async function load() {
+  try {
+    const r = await fetch("/report/summary.csv", {cache: "no-store"});
+    if (!r.ok) throw new Error("HTTP " + r.status + "（请先执行 ./analyze.sh）");
+    const rows = parseCSV(await r.text()).slice(1);
+    const g = s => rows.filter(x => x[0] === s).map(x => ({k: x[1], v: Number(x[2]) || 0, raw: x[2]}));
+    const meta = Object.fromEntries(g("meta").map(x => [x.k, x.raw]));
+    const sum = Object.fromEntries(g("summary").map(x => [x.k, x.v]));
+    const cls = Object.fromEntries(g("status_class").map(x => [x.k, x.v]));
+    $("meta").textContent = `报告生成于 ${meta.generated_at || "-"} ｜ 时间范围 ${meta.first_time || "-"} ~ ${meta.last_time || "-"}`;
+    $("k-total").textContent = fmt(sum.total_requests || 0);
+    $("k-ips").textContent = fmt(sum.unique_ips || 0);
+    $("k-4xx").textContent = fmt(cls["4xx"] || 0);
+    $("k-5xx").textContent = fmt(sum.error_5xx || 0);
+    const rate = sum.total_requests ? (sum.error_5xx / sum.total_requests * 100) : 0;
+    $("k-rate").textContent = rate.toFixed(2) + "%";
+    $("k-rate").className = "v " + (rate >= 5 ? "bad" : rate >= 1 ? "warn" : "ok");
+    barRows($("t-top"), g("top_url"), ["URL", "次数"], {mono: true});
+    barRows($("t-status"), g("status"), ["状态码", "次数"]);
+    const e5 = Object.fromEntries(g("hourly_5xx").map(x => [x.k, x.v]));
+    barRows($("t-hourly"), g("hourly"), ["小时", "请求 / 5xx"], {err: e5});
+    barRows($("t-5xx"), g("5xx_url"), ["状态码 URL", "次数"], {mono: true});
+  } catch (e) {
+    $("err").style.display = "block";
+    $("err").innerHTML = `<span class="bad">无法加载 summary.csv：${esc(e.message)}</span>`;
+    $("meta").textContent = "";
+  }
+  try {
+    const h = await fetch("/api/health", {cache: "no-store"});
+    const j = await h.json();
+    $("api").textContent = h.ok ? `正常（db=${j.db}）` : `异常（db=${j.db}）`;
+    $("api").className = h.ok ? "ok" : "bad";
+  } catch (e) { $("api").textContent = "不可达"; $("api").className = "bad"; }
+}
+load();
+</script>
+</body>
+</html>

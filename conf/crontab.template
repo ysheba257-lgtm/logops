@@ -1,0 +1,11 @@
+# logops 定时任务模板：由 tools/cron.sh install 把 __ROOT__ 替换为仓库绝对路径后装入当前用户 crontab
+# 要点：cron 的 PATH 很短、工作目录是 $HOME，所以一律写绝对路径，并把输出重定向到日志文件
+# 每 5 分钟巡检一次，异常写 data/logs/alert.log
+*/5 * * * * __ROOT__/check.sh --quiet >> __ROOT__/data/logs/cron.log 2>&1
+# 每小时产生一批真实流量，积累"按小时趋势"数据
+0 * * * * __ROOT__/tools/traffic.sh -n 500 >> __ROOT__/data/logs/cron.log 2>&1
+# 每小时第 5 分钟重新出报告
+5 * * * * __ROOT__/analyze.sh --log __ROOT__/data/logs/access.log --top 10 --out __ROOT__/out >> __ROOT__/data/logs/cron.log 2>&1
+# 每天 03:00 备份数据库，03:30 清理 7 天前的报告/备份/归档日志
+0 3 * * * __ROOT__/tools/db-backup.sh backup >> __ROOT__/data/logs/cron.log 2>&1
+30 3 * * * __ROOT__/tools/rotate.sh --keep 7 >> __ROOT__/data/logs/cron.log 2>&1

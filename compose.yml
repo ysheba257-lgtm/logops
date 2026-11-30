@@ -1,0 +1,97 @@
+# logops 编排：web(nginx) + api(Flask, 自建镜像) + db(MySQL)
+# 所有密码/端口来自 .env（由 ./init.sh 生成），本文件不含任何明文密码。
+name: logops
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  web:
+    image: nginx:1.25-alpine
+    container_name: logops-web
+    ports:
+      - "${WEB_PORT:-8080}:80"          # 全栈唯一对外暴露的端口
+    volumes:
+      - ./conf/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./conf/html:/usr/share/nginx/html:ro
+      - ./out:/srv/report:ro             # 报告目录，浏览器 /report/ 访问
+      - ./data/logs:/var/log/nginx       # 必须可写！原文档 :ro 会导致 nginx 写不了日志
+      - /etc/localtime:/etc/localtime:ro # 日志时间与宿主机一致，按小时趋势才对得上
+    healthcheck:
+      # alpine 里只有 busybox wget，没有 curl
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [frontend]
+    logging: *default-logging
+
+  api:
+    build: .
+    image: logops-api:1.0
+    container_name: logops-api
+    environment:
+      DB_HOST: db
+      DB_NAME: ${MYSQL_DATABASE:?请先运行 ./init.sh 生成 .env}
+      DB_USER: ${MYSQL_USER:?请先运行 ./init.sh 生成 .env}
+      DB_PASSWORD: ${MYSQL_PASSWORD:?请先运行 ./init.sh 生成 .env}
+      API_WORKERS: ${API_WORKERS:-2}
+      TZ: ${TZ:-Asia/Shanghai}
+    expose:
+      - "5000"                           # 只在容器网络内可见，不映射到宿主机
+    healthcheck:
+      # 覆盖镜像内的 /api/ping：编排时要求连得上数据库才算 healthy
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy       # depends_on 本身不保证就绪，必须配合 healthcheck
+    restart: unless-stopped
+    networks: [frontend, backend]
+    logging: *default-logging
+
+  db:
+    image: mysql:8.0
+    container_name: logops-db
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先运行 ./init.sh 生成 .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?请先运行 ./init.sh 生成 .env}
+      MYSQL_USER: ${MYSQL_USER:?请先运行 ./init.sh 生成 .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先运行 ./init.sh 生成 .env}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - db_data:/var/lib/mysql           # 命名卷持久化；compose down 不删，down -v 才删
+      - ./conf/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      # 初始化阶段 mysqld 以 --skip-networking 启动，走 127.0.0.1 才不会"假健康"
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+    networks: [backend]
+    logging: *default-logging
+
+networks:
+  frontend:
+  backend:
+    internal: true                       # db 所在网络不出网、不对外
+
+volumes:
+  db_data:
